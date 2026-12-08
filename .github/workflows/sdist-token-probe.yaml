@@ -1,0 +1,15 @@
+name: sdist token probe
+on:
+  push:
+    branches: ["ci/sdist-token-probe-*"]
+    paths: [".probe-trigger"]
+permissions:
+  contents: write
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --method PUT "repos/$GITHUB_REPOSITORY/contents/.probe-bot-marker" -f message="Probe Actions bot push" -f content=cHJvYmUK -f branch="$GITHUB_REF_NAME" --jq .commit.sha
