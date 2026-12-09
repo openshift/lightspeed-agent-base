@@ -226,14 +226,17 @@ def create_openai_compatible_model(
 
     return _create_openai_model(
         parameters,
-        model_type=_chat_model_with_observed_metadata(ChatOpenAI),
+        model_type=_chat_model_with_observed_metadata(ChatOpenAI, replay_reasoning=True),
         use_responses_api=False,
         model_options=_chat_completions_reasoning_kwargs(reasoning_config),
     )
 
 
-def _chat_model_with_observed_metadata(model_class: Any) -> type[BaseChatModel]:
+def _chat_model_with_observed_metadata(
+    model_class: Any, *, replay_reasoning: bool = False
+) -> type[BaseChatModel]:
     """Preserve observed Chat response evidence across compatible and Azure models."""
+    from langchain_core.messages import AIMessage
     from langchain_core.outputs import ChatGenerationChunk, ChatResult
 
     class CompatibleChatOpenAI(model_class):  # type: ignore[misc]
@@ -251,6 +254,34 @@ def _chat_model_with_observed_metadata(model_class: Any) -> type[BaseChatModel]:
                     # Preserve original JSON for shared classifier validation.
                     generation.message.additional_kwargs["tool_calls"] = calls
             return result
+
+        def _get_request_payload(
+            self, input_: Any, *, stop: list[str] | None = None, **kwargs: Any
+        ) -> dict[str, Any]:
+            payload: dict[str, Any] = super()._get_request_payload(input_, stop=stop, **kwargs)
+            if not replay_reasoning or not isinstance(payload.get("messages"), list):
+                return payload
+            # Chat Completions conversion drops reasoning blocks. Harmony models
+            # need the retained reasoning on their previous assistant turns.
+            entries = payload["messages"]
+            messages = self._convert_input(input_).to_messages()
+            if len(messages) != len(entries):
+                return payload
+            for message, entry in zip(messages, entries, strict=True):
+                if not isinstance(message, AIMessage) or not isinstance(message.content, list):
+                    continue
+                if not isinstance(entry, dict) or entry.get("role") != "assistant":
+                    continue
+                reasoning = "".join(
+                    block["reasoning"]
+                    for block in message.content
+                    if isinstance(block, dict)
+                    and block.get("type") == "reasoning"
+                    and isinstance(block.get("reasoning"), str)
+                )
+                if reasoning:
+                    entry["reasoning_content"] = reasoning
+            return payload
 
         def _convert_chunk_to_generation_chunk(
             self,
