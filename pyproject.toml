@@ -97,3 +97,5 @@ python_version = "3.12"
 strict = true
 mypy_path = "$MYPY_CONFIG_FILE_DIR/src"
 explicit_package_bases = true
+
+# Verify that a metadata-only main push does not publish a release.
