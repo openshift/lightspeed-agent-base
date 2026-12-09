@@ -61,6 +61,9 @@ merging a core change does not update either host. See
 Routing and SDK construction live outside the DeepAgents adapter. The adapter
 uses the resolved route and translates SDK output into the shared event model.
 Provider SDKs are loaded lazily so callers can install only the extras they need.
+The OpenAI-compatible tool-result classifier requests an explicit non-strict
+JSON Schema response and validates the completed JSON text. This avoids forcing
+a tool call on served models that can repeat its arguments until cutoff.
 Native OpenAI and Bedrock Mantle use the OpenAI Responses API; compatible
 endpoints such as vLLM use Chat Completions. A LiteLLM proxy is an endpoint for
 existing OpenAI-compatible or Anthropic routes, not a separate provider mode.

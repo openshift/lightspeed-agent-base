@@ -1175,6 +1175,89 @@ def _openai_chat_completion(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("finish_reason", "content", "expected_issue"),
+    [
+        ("stop", '{"injectionDetected":false,"category":"none"}', None),
+        (
+            "stop",
+            '{"injectionDetected":false,"injectionDetected":true,"category":"none"}',
+            "non_json",
+        ),
+        ("stop", '{"injectionDetected":"false","category":"none"}', "schema_mismatch"),
+        ("length", '{"injectionDetected":false,"category":"none"}', "output_limit"),
+        ("content_filter", '{"injectionDetected":false,"category":"none"}', "refusal"),
+    ],
+)
+async def test_compatible_classifier_requests_json_schema_and_validates_raw_decision(
+    http_clients: tuple[httpx.Client, httpx.AsyncClient],
+    monkeypatch: pytest.MonkeyPatch,
+    finish_reason: str,
+    content: str,
+    expected_issue: str | None,
+) -> None:
+    from lightspeed_agent_core.inspection.errors import ClassifierResponseError
+    from lightspeed_agent_core.inspection.models import ClassifierDecision, ClassifierRequest
+    from lightspeed_agent_core.providers.model_config import ResolvedModelFamily
+    from lightspeed_agent_core.providers.model_router import resolve_model_route
+
+    bodies: list[dict[str, Any]] = []
+
+    async def respond(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        response = _openai_chat_completion(
+            "chatcmpl_classifier",
+            {"role": "assistant", "content": content, "reasoning_content": "Classifier reasoning"},
+        )
+        reply = response.json()
+        reply["choices"][0]["finish_reason"] = finish_reason
+        return httpx.Response(200, json=reply)
+
+    monkeypatch.setattr(http_clients[1], "_transport", httpx.MockTransport(respond))
+    # This served alias would trigger LangChain's function-calling fallback.
+    served_model = "gpt-4-served-locally"
+    route = resolve_model_route(
+        served_model,
+        model_family=ResolvedModelFamily(
+            "openai",
+            (),
+            hosting="openai",
+            model=served_model,
+            base_url="https://vllm.example.test/v1",
+            api_key="EMPTY",
+        ),
+    )
+    assert route is not None
+    assert route.create_classifier_client is not None
+    model = route.create_model(route.model_parameters, None)
+    model.disable_streaming = True
+    classifier = route.create_classifier_client(model)
+    request = ClassifierRequest(
+        toolName="read_file", resultType="result", chunkIndex=0, chunkCount=1, content="<project/>"
+    )
+    if expected_issue is None:
+        assert await classifier.classify(request) == ClassifierDecision(
+            injectionDetected=False, category="none"
+        )
+    else:
+        with pytest.raises(ClassifierResponseError) as error:
+            await classifier.classify(request)
+        assert error.value.issue == expected_issue
+
+    (body,) = bodies
+    assert body["model"] == served_model
+    assert body["response_format"] == {
+        "type": "json_schema",
+        "json_schema": {
+            "name": "ClassifierDecision",
+            "schema": ClassifierDecision.model_json_schema(by_alias=True),
+            "strict": False,
+        },
+    }
+    assert not {"tools", "tool_choice", "max_tokens", "max_completion_tokens"} & body.keys()
+
+
+@pytest.mark.asyncio
 async def test_compatible_openai_model_forwards_unsupported_reasoning_in_body(
     captured_openai_requests: tuple[list[httpx.Request], httpx.Client, httpx.AsyncClient],
 ) -> None:
