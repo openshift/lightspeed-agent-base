@@ -21,7 +21,7 @@ dependencies = [
     "langchain-core>=1.6.6,<2",
     "langgraph>=1,<2",
     "langchain-mcp-adapters>=0.3.0",
-    "anthropic<1",
+    "anthropic<3",
     "botocore>=1.31.57,<2",
     "google-auth>=2,<3",
     "langchain-anthropic>=1.6.0",
