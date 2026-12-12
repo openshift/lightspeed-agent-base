@@ -15,7 +15,7 @@ concurrency:
 jobs:
   build:
     if: github.repository == 'openshift/lightspeed-agent-base'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
@@ -62,7 +62,7 @@ jobs:
   publish:
     needs: build
     if: needs.build.outputs.version != ''
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: write
     steps:
