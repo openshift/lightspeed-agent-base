@@ -47,7 +47,7 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         if: steps.version.outputs.version != ''
         with:
-          version: '0.8.22'
+          version: '0.13.13'
       - name: Verify exact sdist
         if: steps.version.outputs.version != ''
         run: make check-sdist
