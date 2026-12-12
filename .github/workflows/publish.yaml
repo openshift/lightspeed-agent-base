@@ -44,7 +44,7 @@ jobs:
               with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
                   print(f"version={current}", file=output)
           PY
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v10.4.2
         if: steps.version.outputs.version != ''
         with:
           version: '0.8.22'
