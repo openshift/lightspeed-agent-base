@@ -208,9 +208,15 @@ class LangChainClassifierClient:
         *,
         method: str = "function_calling",
         native_json_schema: bool = False,
+        response_format: dict[str, Any] | None = None,
     ) -> None:
         self._model = model
         self._structured_model = None
+        if response_format is not None:
+            # Validate the completed JSON text ourselves, before any SDK parsing
+            # can normalize ambiguous fields such as duplicate object keys.
+            self._model = cast(Any, model).bind(response_format=response_format)
+            return
         if native_json_schema:
             # ChatAnthropicVertex ignores method="json_schema" in
             # with_structured_output and always forces a tool call. Bind the
