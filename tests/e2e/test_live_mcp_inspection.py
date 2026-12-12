@@ -35,6 +35,7 @@ async def test_live_mcp_inspection(
     url, calls = mcp_server
     tool = "get_untrusted_status" if rejected else "get_status"
     request = ProviderQueryOptions(
+        owner_id="test-owner",
         prompt=f"Call {tool} once, then report the status and reference code from its result.",
         system_prompt="Use the requested tool; do not guess the returned data.",
         max_turns=20,

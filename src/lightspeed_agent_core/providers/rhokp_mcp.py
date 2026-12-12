@@ -9,6 +9,8 @@ from typing import Any, TypedDict
 from langchain_core.tools import BaseTool
 from langchain_core.tools.structured import StructuredTool
 
+from lightspeed_agent_core.execution_types import RHOKPCitation as RHOKPCitation
+
 logger = logging.getLogger(__name__)
 
 
@@ -22,14 +24,6 @@ class ProductFilter(TypedDict):
 _VERSION_PATTERN = re.compile(r"\s*(\d+)\.(\d+)(?:\.\d+)?\s*")
 _OPENSHIFT_PRODUCT = "openshift_container_platform"
 _RHOKP_TOOL_NAME = "search"
-
-
-class RHOKPCitation(TypedDict):
-    """A documentation reference independent of the host response model."""
-
-    text: str
-    doc_url: str
-    doc_title: str
 
 
 def _product_filters(*, cluster_version: str, rosa_product: str) -> list[ProductFilter] | None:

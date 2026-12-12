@@ -28,6 +28,7 @@ async def test_chat_streams_real_model_response(
 ) -> None:
     executor = AgentExecutor(model_route=route, mode="chat", filesystem=filesystem)
     request = ProviderQueryOptions(
+        owner_id="test-owner",
         prompt="Reply with exactly CORE_CHAT_OK and nothing else.",
         system_prompt="Follow the requested output format. Do not use tools.",
         max_turns=20,
@@ -146,6 +147,7 @@ async def test_openai_history_compaction(
     history = tuple((f"What is record {i}?", f"Record {i} is archived.") for i in range(pair_count))
     executor = AgentExecutor(model_route=route, mode="chat", filesystem=filesystem)
     request = ProviderQueryOptions(
+        owner_id="test-owner",
         prompt="Reply with exactly CORE_COMPACTION_OK and nothing else.",
         system_prompt="Follow the requested output format. Do not use tools.",
         max_turns=20,

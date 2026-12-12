@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from contextlib import aclosing
-from dataclasses import dataclass, replace
-from enum import StrEnum
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
+from lightspeed_agent_core.execution_types import ChatExecutionConfig as ChatExecutionConfig
+from lightspeed_agent_core.execution_types import ContinuationResponse as ContinuationResponse
 from lightspeed_agent_core.execution_types import ExecutionMode as ExecutionMode
 from lightspeed_agent_core.execution_types import (
     ResultEvent,
@@ -15,7 +16,11 @@ from lightspeed_agent_core.execution_types import (
     TextDeltaEvent,
     ThinkingDeltaEvent,
 )
-from lightspeed_agent_core.interaction.pending_response import ResponseSetResult
+from lightspeed_agent_core.execution_types import ToolApprovalResponse as ToolApprovalResponse
+from lightspeed_agent_core.interaction.pending_response import (
+    InMemoryPendingResponseStore,
+    ResponseSetResult,
+)
 from lightspeed_agent_core.interaction.tool_approval import ApprovalType
 from lightspeed_agent_core.providers.deepagents import DeepAgentsProvider
 from lightspeed_agent_core.providers.model_router import resolve_model_route
@@ -24,39 +29,17 @@ if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Callable
 
     from lightspeed_agent_core.execution_types import (
+        DeepAgentsFilesystemPolicy,
         ProviderEvent,
         ProviderQueryOptions,
     )
     from lightspeed_agent_core.interaction.pending_response import PendingResponseStore
-    from lightspeed_agent_core.providers.deepagents import DeepAgentsFilesystemPolicy
     from lightspeed_agent_core.providers.model_config import ResolvedModelFamily
     from lightspeed_agent_core.providers.model_router import ResolvedModelRoute
 
 
 class MissingResultError(RuntimeError):
     """The provider stream ended without a terminal result."""
-
-
-@dataclass(frozen=True, kw_only=True)
-class ChatExecutionConfig:
-    """Host-supplied chat settings fixed for the executor's lifetime."""
-
-    approval_type: ApprovalType = ApprovalType.NEVER
-    approval_timeout_seconds: float = 600
-
-
-class ToolApprovalResponse(StrEnum):
-    """User decision for a pending tool approval."""
-
-    APPROVE = "approve"
-    REJECT = "reject"
-
-
-class ContinuationResponse(StrEnum):
-    """User decision for a paused chat execution."""
-
-    CONTINUE = "continue"
-    STOP = "stop"
 
 
 class AgentExecutor:
@@ -101,7 +84,9 @@ class AgentExecutor:
         # Capture setup policy separately from the per-call chat mode.
         # The host shares this store across the chat run and the reply endpoint.
         self._approval_store = approval_store
-        self._continuation_store = continuation_store
+        self._continuation_store = (
+            continuation_store if continuation_store is not None else InMemoryPendingResponseStore()
+        )
         self._provider = DeepAgentsProvider(
             model_route=model_route,
             max_input_tokens=max_input_tokens,
@@ -111,6 +96,10 @@ class AgentExecutor:
             approval_type=chat_config.approval_type if chat_config else ApprovalType.NEVER,
             approval_timeout_seconds=chat_config.approval_timeout_seconds if chat_config else 600,
             approval_store=approval_store,
+            continuation_store=self._continuation_store,
+            continuation_timeout_seconds=chat_config.continuation_timeout_seconds
+            if chat_config
+            else 600,
         )
         self.captures_native_tool_spans = self._provider.captures_native_tool_spans
 
@@ -129,7 +118,7 @@ class AgentExecutor:
                 owner_id=owner_id,
                 response=response is ToolApprovalResponse.APPROVE,
             )
-        if isinstance(response, ContinuationResponse) and self._continuation_store is not None:
+        if isinstance(response, ContinuationResponse):
             return self._continuation_store.resolve(
                 request_id=request_id, owner_id=owner_id, response=response
             )
@@ -139,7 +128,15 @@ class AgentExecutor:
         self, *, request: ProviderQueryOptions, streaming: bool = True
     ) -> AsyncGenerator[ProviderEvent, None]:
         """Stream events with the public event discriminators."""
-        async with aclosing(self._provider.query(options=request, streaming=streaming)) as stream:
+        from langgraph.checkpoint.memory import InMemorySaver
+
+        if streaming and not request.owner_id:
+            raise ValueError("Streaming queries require an owner_id")
+
+        checkpointer = InMemorySaver() if streaming else None
+        async with aclosing(
+            self._provider.query(options=request, streaming=streaming, checkpointer=checkpointer)
+        ) as stream:
             async for event in stream:
                 if isinstance(event, ThinkingDeltaEvent):
                     yield StreamReasoningEvent(thinking=event.thinking)

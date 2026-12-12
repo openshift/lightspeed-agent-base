@@ -7,9 +7,14 @@ from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, Literal
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Literal, TypedDict
+
+from lightspeed_agent_core.interaction.tool_approval import ApprovalType
 
 if TYPE_CHECKING:
+    from langchain_core.tools import BaseTool
+
     from lightspeed_agent_core.providers.token_usage import InvocationUsage
 
 
@@ -18,6 +23,7 @@ class StreamChunkType(StrEnum):
 
     TEXT = "text"
     TOOL_CALL = "tool_call"
+    CONTINUATION_REQUIRED = "continuation_required"
     APPROVAL_REQUIRED = "approval_required"
     TOOL_RESULT = "tool_result"
     SKILL_SELECTED = "skill_selected"
@@ -39,6 +45,16 @@ def stringify(value: Any) -> str:
     if hasattr(value, "model_dump"):
         return json.dumps(value.model_dump(exclude_none=True))
     return json.dumps(value) if value is not None else ""
+
+
+@dataclass(frozen=True)
+class DeepAgentsFilesystemPolicy:
+    """Host filesystem paths and subprocess environment policy for a provider."""
+
+    startup_input_dir: Path
+    artifacts_dir: Path
+    inherit_shell_env: bool
+    allow_host_tools: bool = True
 
 
 @dataclass(frozen=True)
@@ -115,6 +131,14 @@ class ToolResultEvent:
     content_blocks: list[str | dict[Any, Any]] | None = field(default=None, kw_only=True)
 
 
+class RHOKPCitation(TypedDict):
+    """A documentation reference independent of the host response model."""
+
+    text: str
+    doc_url: str
+    doc_title: str
+
+
 @dataclass(frozen=True)
 class ResultEvent:
     """Terminal successful result, including usage and partial-result status."""
@@ -128,6 +152,7 @@ class ResultEvent:
     peak_input_tokens: int | None = None
     response_model: str = ""
     step_limit_recovered: bool = False
+    referenced_documents: tuple[RHOKPCitation, ...] = field(default=(), kw_only=True)
     # Replacement prior (query, result) pairs after compaction; None means unchanged.
     # Does not include the current turn, which the caller appends once.
     compacted_history: tuple[tuple[str, str], ...] | None = None
@@ -193,6 +218,39 @@ class HistoryCompressionEndEvent:
     duration_ms: float
 
 
+@dataclass(frozen=True, kw_only=True)
+class ChatExecutionConfig:
+    """Host-supplied chat settings fixed for the executor's lifetime."""
+
+    approval_type: ApprovalType = ApprovalType.NEVER
+    approval_timeout_seconds: float = 600
+    continuation_timeout_seconds: float = 600
+
+
+class ToolApprovalResponse(StrEnum):
+    """User decision for a pending tool approval."""
+
+    APPROVE = "approve"
+    REJECT = "reject"
+
+
+class ContinuationResponse(StrEnum):
+    """User decision for a paused chat execution."""
+
+    CONTINUE = "continue"
+    STOP = "stop"
+
+
+@dataclass(frozen=True, kw_only=True)
+class ContinuationRequestedEvent:
+    """Ask whether to stop or grant another step allowance."""
+
+    request_id: str
+    type: Literal[StreamChunkType.CONTINUATION_REQUIRED] = field(
+        default=StreamChunkType.CONTINUATION_REQUIRED, init=False
+    )
+
+
 ProviderEvent = (
     TextDeltaEvent
     | ThinkingDeltaEvent
@@ -202,6 +260,7 @@ ProviderEvent = (
     | ToolCallEvent
     | ToolResultEvent
     | ApprovalRequestedEvent
+    | ContinuationRequestedEvent
     | SkillLoadStartedEvent
     | SkillSelectedEvent
     | HistoryCompressionStartEvent
@@ -223,6 +282,7 @@ class ProviderQueryOptions:
     output_schema: dict[str, Any] | None = None
     mcp_servers: list[AdmittedMCPProviderServer] = field(default_factory=list)
     # Trusted host configuration only; never populate from client input.
+    tools: list[BaseTool] = field(default_factory=list, kw_only=True)
     trusted_mcp_tools: list[str] = field(default_factory=list, kw_only=True)
     reasoning_config: dict[str, Any] | None = None
     tool_output_inspection_enabled: bool = True

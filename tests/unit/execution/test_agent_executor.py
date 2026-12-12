@@ -5,7 +5,7 @@ from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import ANY, AsyncMock, Mock
 
 import pytest
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
@@ -54,6 +54,8 @@ def test_constructor_routes_without_mode_and_forwards_policy(
         approval_type="never",
         approval_timeout_seconds=600,
         approval_store=None,
+        continuation_store=ANY,
+        continuation_timeout_seconds=600,
     )
     model_factory.assert_not_called()
 
@@ -89,9 +91,11 @@ async def test_validated_route_reuses_provider_stream(
         approval_type="never",
         approval_timeout_seconds=600,
         approval_store=None,
+        continuation_store=ANY,
+        continuation_timeout_seconds=600,
     )
     resolver.assert_not_called()
-    provider.query.assert_called_once_with(options=query, streaming=True)
+    provider.query.assert_called_once_with(options=query, streaming=True, checkpointer=ANY)
 
 
 def test_executor_rejects_invalid_mode() -> None:
@@ -120,7 +124,9 @@ class FakeExecutor(AgentExecutor):
 
 @pytest.fixture
 def query() -> ProviderQueryOptions:
-    return ProviderQueryOptions(prompt="query", system_prompt="", max_turns=1, cwd=".")
+    return ProviderQueryOptions(
+        prompt="query", system_prompt="", max_turns=1, cwd=".", owner_id="test-owner"
+    )
 
 
 @pytest.mark.asyncio
@@ -162,7 +168,13 @@ async def test_streaming_query_preserves_public_discriminators(
         assert terminal is result
         assert not closed
     assert closed
-    provider.query.assert_called_once_with(options=query, streaming=streaming)
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    provider.query.assert_called_once_with(
+        options=query, streaming=streaming, checkpointer=ANY if streaming else None
+    )
+    if streaming:
+        assert isinstance(provider.query.call_args.kwargs["checkpointer"], InMemorySaver)
 
 
 @pytest.mark.asyncio
@@ -223,6 +235,7 @@ async def test_chat_streams_before_completion_and_closes_model_client(
         filesystem=TEST_FILESYSTEM,
     )
     request = ProviderQueryOptions(
+        owner_id="test-owner",
         prompt="Say hello",
         system_prompt="Be brief.",
         cwd=str(tmp_path),

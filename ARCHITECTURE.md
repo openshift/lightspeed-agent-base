@@ -53,7 +53,9 @@ behavior, while the executor method controls how the caller receives events.
 
 `providers/rhokp_mcp.py` wraps an already-admitted RHOKP search tool. The host supplies the cluster version, optional ROSA product, and maximum result count. Base sends the product and major/minor version filters, preserves the `search` tool name, adds the `docs_url` alias, and returns deduplicated citation records in the `referenced_documents` artifact. Base does not discover or authenticate the RHOKP endpoint for this adapter.
 
-When Base discovers MCP tools through `ProviderQueryOptions.mcp_servers`, the host can set `trusted_mcp_tools=["search"]` to skip tool-result inspection for an approved search tool. This is trusted host configuration, not a client option or an admission grant. Names must resolve to admitted MCP tools and be unique in the run. Redaction and model-facing result wrapping still apply. Leave the list empty for ordinary MCP tools.
+For OLS cutover, the host wraps the admitted RHOKP search tool and passes the wrapped LangChain tool in `ProviderQueryOptions.tools`. Base registers host-supplied tools together with tools discovered through `mcp_servers` and rejects duplicate names. Do not also register the raw RHOKP search tool. Passing only its server through `mcp_servers` does not apply the RHOKP filters or produce citations.
+
+For MCP-derived tools supplied by the host or discovered through `ProviderQueryOptions.mcp_servers`, the host can set `trusted_mcp_tools=["search"]` to skip tool-result inspection for an approved search tool. This is trusted host configuration, not a client option or an admission grant. Names must resolve to admitted MCP tools and be unique in the run. Redaction and model-facing result wrapping still apply. Leave the list empty for ordinary MCP tools.
 
 The OLS runtime cutover will consume the published adapter, map citation records to `RagChunk`, preserve OLS first-party registration metadata, and remove the service's in-tree copy. OLS retains its HTTP and SSE contract. Sandbox may reuse the adapter without bringing in OLS dependencies.
 
@@ -63,7 +65,9 @@ Configure `AgentExecutor` with `ChatExecutionConfig` and a host-owned `PendingRe
 
 When Base yields `ApprovalRequestedEvent`, the host delivers the prompt without waiting for the stream to finish. Submit the decision separately with `submit_interaction_response(request_id=event.approval_id, owner_id=authenticated_owner_id, response=...)`, using `ToolApprovalResponse.APPROVE` or `REJECT`. `APPLIED` acknowledges submission, not approval. Close the stream if the caller disconnects. The in-memory store is local to one process and event loop; cross-replica replies require routing to the owning process or another store implementation.
 
-Base omits internal `ContentBlockStopEvent` markers from chat streams. `ResultEvent` is the terminal event for a successfully completed chat stream. The OLS adapter consumes its result metadata and converts that terminal event to OLS's existing stream `end` event; it does not forward a separate `result` event. A failed or cancelled stream does not imply successful completion.
+Base omits internal `ContentBlockStopEvent` markers from chat streams. `ResultEvent` is the terminal event for a successfully completed chat stream. The OLS adapter consumes `ResultEvent` and emits OLS's existing stream `end` event. It maps `ResultEvent.referenced_documents` to `end.data.referenced_documents` for JSON clients and to the existing references footer for text clients. It does not forward a separate `result` event or attach citations to client-facing `tool_result` events. A failed or cancelled stream does not imply successful completion.
+
+For non-streaming chat, the OLS adapter maps `ResultEvent.text` to the existing JSON `response` field. Convert each record in `ResultEvent.referenced_documents` to an OLS `RagChunk` using its `text`, `doc_url`, and `doc_title` fields, merge those chunks with any references OLS already collected, and use `ReferencedDocument.from_rag_chunks()` to produce the existing JSON `referenced_documents` field. Do not serialize the Base event itself.
 
 OLS retains the existing HTTP/SSE contract. Its adapter and shared inspection quota gate are chat cutover work, not prerequisites for using Base in batch. See the [execution spec](.ai/spec/what/unified-execution-core.md#chat-tool-approval-ols-5059) for approval and inspection invariants.
 
@@ -93,6 +97,12 @@ In chat mode, pass prior user/assistant pairs in `ProviderQueryOptions.history` 
 `streaming_query()` yields `history_compression_start` (`status: started`) before summarization and `history_compression_end` (`status: completed`, `duration_ms`) after Base selects the history for the prompt. `batch_query()` reports the same events via `on_event` and returns the same terminal result contract. For proactive summarization, retry transient errors up to three attempts with a 20-second timeout per attempt. If no summary is available, continue with the recent messages that fit and return the original prior history (or the last safe replacement). Emit the normal completion event when fallback history is ready. Only the initial main-model precheck uses the public history compaction contract. Later in-run compaction and reactive overflow recovery stay internal: it does not emit public compaction events or replace returned prior history. No compaction emits neither event; an aborted compaction without fallback emits no completion. OLS maps the typed events to its existing SSE payloads.
 
 The existing live OpenAI CI lane checks unchanged short history, compacted long history, and ordered start/end events. Offline tests cover both executor APIs, including summary failure followed by a tool round.
+
+## Stop and Continue
+
+For streaming chat, the executor creates a request-scoped in-memory checkpointer. The executor also creates a continuation store by default. Submit replies through the same executor or supply a shared `continuation_store`. Streaming queries require `ProviderQueryOptions.owner_id`, which OLS sets from the authenticated caller. At a graph step limit, Base yields `ContinuationRequestedEvent` (`continuation_required`) with a fresh `request_id`. Submit `ContinuationResponse.STOP` or `ContinuationResponse.CONTINUE` via `submit_interaction_response()` using that ID and the authenticated owner.
+
+Continue resumes the checkpoint from its pending step with a fresh step allowance, without resending the prompt or replaying completed tool calls. The caller can Continue again at a later limit. Stop or expiry (`ChatExecutionConfig.continuation_timeout_seconds`, default 600 seconds) makes one model call without tools to turn the partial reply and accepted tool evidence into a plain-text terminal `ResultEvent`. Closing the stream discards the pending decision without finalizing. Checkpoints are not durable; non-streaming runs keep their existing step-limit recovery.
 
 ## Distribution
 

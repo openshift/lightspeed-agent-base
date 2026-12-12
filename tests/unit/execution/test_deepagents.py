@@ -41,6 +41,7 @@ def _base_options(**overrides: Any) -> ProviderQueryOptions:
         "system_prompt": "you are helpful",
         "max_turns": TEST_WORKFLOW_MAX_TURNS,
         "cwd": _TEST_WORKSPACE,
+        "owner_id": "test-owner",
     }
     defaults.update(overrides)
     return ProviderQueryOptions(**defaults)
@@ -1362,7 +1363,7 @@ async def test_recursion_errors_in_validation_fall_back_and_retry(
 ) -> None:
     from langchain_core.messages import AIMessage
 
-    from lightspeed_agent_core.providers import deepagents as mod
+    from lightspeed_agent_core.providers import deepagents_finalization as mod
 
     schema = {
         "type": "object",
@@ -3933,3 +3934,144 @@ async def test_batch_mode_rejects_conversation_history() -> None:
             request=_base_options(history=(("prior question", "prior answer"),))
         )
     model_factory.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "choice",
+    ["continue", "repeat", "stop", "timeout", "disconnect", "stop_pending", "timeout_pending"],
+)
+async def test_executor_checkpoint_resumes_without_replaying_tool(
+    tmp_path: Path, choice: str
+) -> None:
+    from contextlib import aclosing
+
+    from langchain_core.messages import AIMessage, ToolMessage
+    from langchain_core.tools import tool
+
+    from lightspeed_agent_core.execution_types import (
+        ContinuationRequestedEvent,
+        ContinuationResponse,
+        StreamTextEvent,
+    )
+    from lightspeed_agent_core.executor import AgentExecutor, ChatExecutionConfig
+    from lightspeed_agent_core.interaction.pending_response import (
+        InMemoryPendingResponseStore,
+        ResponseSetResult,
+    )
+
+    pending_inspection = choice.endswith("_pending")
+    choice = choice.removesuffix("_pending")
+    calls = 0
+    decisions: list[str] = []
+
+    citation = {
+        "text": "",
+        "doc_url": "https://docs.example.com/checkpoint",
+        "doc_title": "Checkpoint",
+    }
+
+    @tool(response_format="content_and_artifact")
+    async def lookup() -> tuple[str, dict[str, Any]]:
+        """Return a scripted tool result."""
+        nonlocal calls
+        calls += 1
+        return "checkpoint evidence", {"referenced_documents": [citation]}
+
+    calls_at_pause: list[int] = []
+    tool_rounds = 3 if choice == "repeat" else 1
+    model, inputs = _capturing_fake_chat_model(
+        [
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "lookup", "args": {}, "id": f"lookup-{i}"}],
+                usage_metadata={"input_tokens": 10, "output_tokens": 2, "total_tokens": 12},
+            )
+            for i in range(tool_rounds)
+        ]
+        + [
+            AIMessage(
+                content="Finished after resume.",
+                usage_metadata={"input_tokens": 100, "output_tokens": 3, "total_tokens": 103},
+            )
+        ]
+    )
+
+    store = InMemoryPendingResponseStore[ContinuationResponse]()
+
+    executor = AgentExecutor(
+        mode="chat",
+        model_route=make_model_route(Mock(return_value=model)),
+        filesystem=TEST_FILESYSTEM,
+        continuation_store=store,
+        chat_config=ChatExecutionConfig(continuation_timeout_seconds=0.01),
+    )
+    request = _base_options(
+        cwd=str(tmp_path),
+        max_turns=3,
+        tools=[lookup],
+        tool_output_inspection_enabled=pending_inspection,
+        owner_id="owner",
+    )
+    events: list[Any] = []
+    async with aclosing(executor.streaming_query(request=request)) as stream:
+        async for event in stream:
+            events.append(event)
+            if not isinstance(event, ContinuationRequestedEvent):
+                continue
+            decisions.append(event.request_id)
+            calls_at_pause.append(calls)
+            if choice == "disconnect":
+                break
+            if choice != "timeout":
+                response = (
+                    ContinuationResponse.STOP if choice == "stop" else ContinuationResponse.CONTINUE
+                )
+                assert (
+                    executor.submit_interaction_response(
+                        request_id=event.request_id, owner_id="owner", response=response
+                    )
+                    == ResponseSetResult.APPLIED
+                )
+
+    assert calls == tool_rounds
+    # With this graph and max_turns=3, startup leaves room for one tool call.
+    # The fresh allowance after Continue completes two more model/tool cycles.
+    assert calls_at_pause == ([1, 3] if choice == "repeat" else [1])
+    assert len(decisions) == len(set(decisions)) == (2 if choice == "repeat" else 1)
+    for request_id in decisions:
+        assert (
+            executor.submit_interaction_response(
+                request_id=request_id, owner_id="owner", response=ContinuationResponse.CONTINUE
+            )
+            == ResponseSetResult.NOT_FOUND
+        )
+
+    terminal = [event for event in events if isinstance(event, ResultEvent)]
+    if choice == "disconnect":
+        assert len(inputs) == 1
+        assert not terminal
+        return
+
+    assert len(inputs) == tool_rounds + 1
+    if choice in {"continue", "repeat"}:
+        assert any(
+            isinstance(msg, ToolMessage) and "checkpoint evidence" in msg.text for msg in inputs[-1]
+        )
+    else:
+        assert events[-2] == StreamTextEvent(text="Finished after resume.")
+        assert [event.text for event in events if isinstance(event, StreamTextEvent)] == [
+            "Finished after resume."
+        ]
+        assert "plain-text partial answer" in inputs[-1][-1].text
+        assert ("checkpoint evidence" in inputs[-1][-1].text) is not pending_inspection
+        if pending_inspection:
+            assert not any(isinstance(event, ToolResultEvent) for event in events)
+    assert len(terminal) == 1
+    assert terminal[0].referenced_documents == (() if pending_inspection else (citation,))
+    assert terminal[0].text == "Finished after resume."
+    assert terminal[0].step_limit_recovered is (choice in {"stop", "timeout"})
+    if choice in {"stop", "timeout"}:
+        assert terminal[0].input_tokens == 110
+        assert terminal[0].output_tokens == 5
+        assert terminal[0].peak_input_tokens == 10
