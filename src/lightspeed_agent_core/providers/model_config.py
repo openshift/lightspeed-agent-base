@@ -112,6 +112,7 @@ class ResolvedModelFamily:
     provider: ProviderParameters | None = None
     credentials: CredentialSource | None = dataclasses.field(default=None, repr=False)
     api_key: str | None = dataclasses.field(default=None, repr=False)
+    max_output_tokens: int | None = None
 
 
 def _is_native_openai_endpoint(base_url: str | None) -> bool:

@@ -133,6 +133,39 @@ def test_direct_model_uses_resolved_credentials_not_environment(
     assert model.anthropic_api_key.get_secret_value() == "resolved-api-key"
 
 
+def _request_max_tokens(model_name: str, max_output_tokens: int | None) -> int:
+    from langchain_core.messages import HumanMessage
+
+    from lightspeed_agent_core.providers.model_config import (
+        AnthropicCredentialSource,
+        ModelParameters,
+    )
+    from lightspeed_agent_core.providers.models.anthropic import create_direct_model
+
+    model = create_direct_model(
+        ModelParameters(
+            model=model_name,
+            credentials=AnthropicCredentialSource(api_key="resolved-api-key"),
+            max_output_tokens=max_output_tokens,
+        )
+    )
+    return model._get_request_payload([HumanMessage("hi")])["max_tokens"]
+
+
+@pytest.mark.parametrize("model_name", ["claude-sonnet-5-5", "gateway-model-alias"])
+def test_direct_model_sends_configured_max_output_tokens(model_name: str) -> None:
+    assert _request_max_tokens(model_name, 16384) == 16384
+
+
+@pytest.mark.parametrize("model_name", ["claude-sonnet-5-5", "gateway-model-alias"])
+def test_direct_model_without_max_output_tokens_keeps_sdk_default(model_name: str) -> None:
+    from langchain_anthropic import ChatAnthropic
+
+    sdk_default = ChatAnthropic(model=model_name, api_key="unused").max_tokens
+
+    assert _request_max_tokens(model_name, None) == sdk_default
+
+
 def test_direct_model_delegates_api_key_credentials_to_sdk(
     http_clients: tuple[httpx.Client, httpx.AsyncClient],
 ) -> None:
@@ -892,6 +925,7 @@ def _anthropic_family_for(
         base_url=params.base_url,
         provider=params.provider,
         credentials=params.credentials,
+        max_output_tokens=params.max_output_tokens,
     )
 
 
