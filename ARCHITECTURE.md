@@ -110,3 +110,7 @@ Provider SDKs are loaded lazily so callers can install only the extras they need
 Native OpenAI and Bedrock Mantle use the OpenAI Responses API; compatible
 endpoints such as vLLM use Chat Completions. A LiteLLM proxy is an endpoint for
 existing OpenAI-compatible or Anthropic routes, not a separate provider mode.
+
+On the OpenAI-compatible route, reasoning retained from streamed Chat
+Completions is replayed as `reasoning_content` on the matching assistant
+messages. Harmony models such as gpt-oss need that history across tool calls.

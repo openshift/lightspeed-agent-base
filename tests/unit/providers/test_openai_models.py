@@ -1275,6 +1275,75 @@ def test_compatible_stream_normalizes_reasoning_aliases_once_without_polluting_t
     assert generation.generation_info["finish_reason"] == "stop"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reasoning_field", ["reasoning_content", "reasoning"])
+async def test_compatible_request_replays_streamed_reasoning_on_assistant_tool_turns(
+    http_clients: tuple[httpx.Client, httpx.AsyncClient],
+    monkeypatch: pytest.MonkeyPatch,
+    reasoning_field: str,
+) -> None:
+    from langchain_core.messages import (
+        AIMessage,
+        HumanMessage,
+        ToolMessage,
+        message_chunk_to_message,
+    )
+
+    from lightspeed_agent_core.providers.models.openai import create_openai_compatible_model
+
+    bodies: list[dict[str, Any]] = []
+
+    async def respond(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        if len(bodies) == 1:
+            return _openai_chat_completion(
+                "chatcmpl_tool",
+                {
+                    "role": "assistant",
+                    reasoning_field: "Read the first file next.",
+                    "tool_calls": [
+                        {
+                            "id": "call_read",
+                            "type": "function",
+                            "function": {"name": "read_file", "arguments": '{"path":"/a.java"}'},
+                        }
+                    ],
+                },
+                stream=True,
+                reasoning_field=reasoning_field,
+            )
+        return _openai_chat_completion("chatcmpl_final", {"role": "assistant", "content": "Done."})
+
+    monkeypatch.setattr(http_clients[1], "_transport", httpx.MockTransport(respond))
+    model = create_openai_compatible_model(
+        ModelParameters(
+            model="gpt-oss-20b", base_url="https://llama.example.test/v1", api_key="EMPTY"
+        )
+    )
+    history = [
+        HumanMessage("List and read the files."),
+        AIMessage(
+            content="",
+            tool_calls=[{"name": "ls", "args": {}, "id": "call_ls", "type": "tool_call"}],
+        ),
+        ToolMessage("['/a.java']", tool_call_id="call_ls"),
+    ]
+    chunks = [chunk async for chunk in model.astream(history)]
+    assistant = message_chunk_to_message(chunks[0] + chunks[1:])
+    await model.ainvoke([*history, assistant, ToolMessage("class A {}", tool_call_id="call_read")])
+
+    _, followup = bodies
+    user, earlier, _, replayed, tool_result = followup["messages"]
+    assert "reasoning_content" not in user
+    assert "reasoning_content" not in earlier
+    assert replayed["role"] == "assistant"
+    assert replayed["reasoning_content"] == "Read the first file next."
+    assert replayed["tool_calls"][0]["id"] == "call_read"
+    assert "Read the first" not in json.dumps(replayed.get("content"))
+    assert tool_result["tool_call_id"] == "call_read"
+    assert "reasoning_content" not in tool_result
+
+
 @pytest.mark.parametrize("base_url", [None, "", "   "])
 def test_compatible_openai_model_requires_resolved_base_url(
     monkeypatch: pytest.MonkeyPatch,
