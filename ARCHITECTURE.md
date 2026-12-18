@@ -85,12 +85,13 @@ During service cutover, adapt Base usage to the existing OLS response and accoun
 
 For models whose profile provides `max_input_tokens`, Base triggers proactive summarization at 50% of that limit and retains recent messages up to roughly 10% of the limit. When no such profile limit is available, DeepAgents defaults to a 170,000 estimated-token trigger and keeps the last six messages. These are summarization settings, not hard input limits.
 
-Hosts can pass two optional, keyword-only positive integers to `AgentExecutor`:
+Hosts can pass optional, keyword-only positive integers to `AgentExecutor`:
 
-- `max_input_tokens` overrides the resolved model profile’s input limit. Base uses it to calculate the 50% compaction trigger and roughly 10% recent-message retention. If omitted, Base uses the model profile or the unprofiled fallback above.
-- `max_output_tokens` overrides the model route’s output cap. If omitted, the route’s existing setting is unchanged.
+- `context_window` is the model’s total context window. Base derives the input limit from it: window − `max_output_tokens` when both are set, otherwise the window. The input limit overrides the resolved model profile’s and drives the 50% compaction trigger and roughly 10% recent-message retention. If omitted, Base uses the model profile or the unprofiled fallback above.
+- `max_input_tokens` is deprecated; use `context_window`. It overrides the input limit directly and cannot be combined with `context_window`.
+- `max_output_tokens` overrides the model route’s output cap. If omitted, the route’s existing setting is unchanged. It must be less than `context_window` when both are set.
 
-During the OLS cutover, derive the input limit from the configured context window after reserving response capacity, and pass the configured response limit separately as the output cap. These are constructor options, not `LLMProvider` CR fields. Base does not add a separate tool-token budget.
+During the OLS cutover, pass the configured context window and response limit; Base reserves the response capacity. These are constructor options, not `LLMProvider` CR fields. Base does not add a separate tool-token budget.
 
 In chat mode, pass prior user/assistant pairs in `ProviderQueryOptions.history` and the current user turn separately in `prompt`. Base prechecks the supplied history once before starting the DeepAgents graph, using the summarization middleware’s trigger and retention rules. The graph starts with one user prompt containing the selected history followed by the current question. Dropped history is not passed to the graph. Batch mode rejects nonempty history. With no history, Base passes the current prompt unchanged. The terminal `ResultEvent.compacted_history` contains the original prior pairs if unchanged, or a summary plus retained prior pairs when the compaction cutoff does not include the current turn. The current answer is in `ResultEvent.text`; internal summary output does not stream as answer text. The host persists the returned prior history and records the current turn separately.
 

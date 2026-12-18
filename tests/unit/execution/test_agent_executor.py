@@ -266,9 +266,15 @@ async def test_chat_streams_before_completion_and_closes_model_client(
     client.aclose.assert_awaited_once_with()
 
 
-@pytest.mark.parametrize(("input_limit", "output_limit"), [(2000, None), (None, 100), (2000, 100)])
+@pytest.mark.parametrize(
+    ("window", "output_limit", "input_limit"),
+    [(2000, None, 2000), (None, 100, None), (2000, 100, 1900)],
+)
 def test_optional_token_overrides(
-    monkeypatch: pytest.MonkeyPatch, input_limit: int | None, output_limit: int | None
+    monkeypatch: pytest.MonkeyPatch,
+    window: int | None,
+    output_limit: int | None,
+    input_limit: int | None,
 ) -> None:
     provider = Mock()
     monkeypatch.setattr("lightspeed_agent_core.executor.DeepAgentsProvider", provider)
@@ -278,10 +284,60 @@ def test_optional_token_overrides(
         mode="chat",
         filesystem=TEST_FILESYSTEM,
         model_route=route,
-        max_input_tokens=input_limit,
+        context_window=window,
         max_output_tokens=output_limit,
     )
     kwargs = provider.call_args.kwargs
     assert kwargs["max_input_tokens"] == input_limit
     assert kwargs["model_route"].model_parameters.max_output_tokens == (output_limit or original)
     assert route.model_parameters.max_output_tokens == original
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    [
+        ({"context_window": 0}, "context_window must be a positive integer"),
+        ({"max_output_tokens": -1}, "max_output_tokens must be a positive integer"),
+        (
+            {"context_window": 100, "max_output_tokens": 100},
+            "max_output_tokens must be less than context_window",
+        ),
+        (
+            {"context_window": 100, "max_output_tokens": 200},
+            "max_output_tokens must be less than context_window",
+        ),
+    ],
+)
+def test_invalid_token_overrides(kwargs: dict[str, int], message: str) -> None:
+    route = make_model_route(Mock())
+    with pytest.raises(ValueError, match=message):
+        AgentExecutor(mode="chat", filesystem=TEST_FILESYSTEM, model_route=route, **kwargs)
+
+
+# Deprecated max_input_tokens: delete these tests with the parameter.
+@pytest.mark.parametrize("output_limit", [None, 100])
+def test_deprecated_max_input_tokens_is_passed_unchanged(
+    monkeypatch: pytest.MonkeyPatch, output_limit: int | None
+) -> None:
+    provider = Mock()
+    monkeypatch.setattr("lightspeed_agent_core.executor.DeepAgentsProvider", provider)
+    with pytest.warns(DeprecationWarning, match="pass context_window instead"):
+        AgentExecutor(
+            mode="chat",
+            filesystem=TEST_FILESYSTEM,
+            model_route=make_model_route(Mock()),
+            max_input_tokens=2000,
+            max_output_tokens=output_limit,
+        )
+    assert provider.call_args.kwargs["max_input_tokens"] == 2000
+
+
+def test_deprecated_max_input_tokens_rejects_context_window() -> None:
+    with pytest.raises(ValueError, match="Pass context_window or max_input_tokens, not both"):
+        AgentExecutor(
+            mode="chat",
+            filesystem=TEST_FILESYSTEM,
+            model_route=make_model_route(Mock()),
+            context_window=4000,
+            max_input_tokens=2000,
+        )

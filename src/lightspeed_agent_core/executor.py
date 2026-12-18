@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import warnings
 from contextlib import aclosing
 from dataclasses import replace
 from typing import TYPE_CHECKING
@@ -52,6 +53,7 @@ class AgentExecutor:
         filesystem: DeepAgentsFilesystemPolicy,
         model_family: ResolvedModelFamily | None = None,
         model_route: ResolvedModelRoute | None = None,
+        context_window: int | None = None,
         max_input_tokens: int | None = None,
         max_output_tokens: int | None = None,
         tool_output_redaction_enabled: bool = True,
@@ -68,11 +70,26 @@ class AgentExecutor:
             raise ValueError("Provide either model_family or model_route, not both")
 
         for name, limit in (
+            ("context_window", context_window),
             ("max_input_tokens", max_input_tokens),
             ("max_output_tokens", max_output_tokens),
         ):
             if limit is not None and (type(limit) is not int or limit <= 0):
                 raise ValueError(f"{name} must be a positive integer")
+        # Deprecated: remove this block and the max_input_tokens parameter once
+        # hosts pass context_window.
+        if max_input_tokens is not None:
+            if context_window is not None:
+                raise ValueError("Pass context_window or max_input_tokens, not both")
+            warnings.warn(
+                "max_input_tokens is deprecated; pass context_window instead",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+        if context_window is not None:
+            if max_output_tokens is not None and max_output_tokens >= context_window:
+                raise ValueError("max_output_tokens must be less than context_window")
+            max_input_tokens = context_window - (max_output_tokens or 0)
         if max_output_tokens is not None:
             model_route = replace(
                 model_route,
