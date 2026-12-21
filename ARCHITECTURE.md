@@ -67,6 +67,8 @@ When Base yields `ApprovalRequestedEvent`, the host delivers the prompt without 
 
 Base omits internal `ContentBlockStopEvent` markers from chat streams. `ResultEvent` is the terminal event for a successfully completed chat stream. The OLS adapter consumes `ResultEvent` and emits OLS's existing stream `end` event. It maps `ResultEvent.referenced_documents` to `end.data.referenced_documents` for JSON clients and to the existing references footer for text clients. It does not forward a separate `result` event or attach citations to client-facing `tool_result` events. A failed or cancelled stream does not imply successful completion.
 
+On successful batch and streaming requests, `ResultEvent.main_model_calls` counts main-agent model starts. `auxiliary_model_calls` counts other model starts, including subagents, summarization, tool-result inspection, structured-output formatting, and finalization. Neither counts graph steps or hidden transport retries. These per-request counts are independent of provider-reported token usage and do not change quota accounting.
+
 For non-streaming chat, the OLS adapter maps `ResultEvent.text` to the existing JSON `response` field. Convert each record in `ResultEvent.referenced_documents` to an OLS `RagChunk` using its `text`, `doc_url`, and `doc_title` fields, merge those chunks with any references OLS already collected, and use `ReferencedDocument.from_rag_chunks()` to produce the existing JSON `referenced_documents` field. Do not serialize the Base event itself.
 
 OLS retains the existing HTTP/SSE contract. Its adapter and shared inspection quota gate are chat cutover work, not prerequisites for using Base in batch. See the [execution spec](.ai/spec/what/unified-execution-core.md#chat-tool-approval-ols-5059) for approval and inspection invariants.
@@ -88,7 +90,7 @@ For models whose profile provides `max_input_tokens`, Base triggers proactive su
 Hosts can pass optional, keyword-only positive integers to `AgentExecutor`:
 
 - `context_window` is the model’s total context window. Base passes the full window to DeepAgents as the profile limit. DeepAgents reserves the effective output cap once and applies its native headroom. The profile limit also drives the 50% compaction trigger and roughly 10% recent-message retention. If omitted, Base leaves the model profile unchanged.
-- `max_output_tokens` overrides the model route’s output cap. If omitted, the route’s existing setting is unchanged. It must be less than `context_window` when both are set.
+- `max_output_tokens` overrides the model route’s output cap. If omitted, the route’s existing setting is unchanged. If `context_window` is configured, the effective output cap must be smaller than it. Base rejects an incompatible explicit cap at executor construction and an incompatible inherited cap at the first model-call boundary, before generation.
 
 During the OLS cutover, pass the configured context window and response limit; Base reserves the response capacity. These are constructor options, not `LLMProvider` CR fields. When a window is supplied and host tools are available, Base reserves half the input allowance (context window minus effective output cap) for later tool activity in the initial prompt. Tool schemas themselves are counted with the required prompt.
 

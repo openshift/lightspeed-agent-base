@@ -77,8 +77,10 @@ def create_tool_data_summarization_middleware(model: Any, backend: Any) -> Any:
 
         async def awrap_model_call(self, request: Any, handler: Any) -> Any:
             if self.prepare_initial_request is not None:
-                # Reuse the native budget after framework tools are attached.
-                request = await self.prepare_initial_request(request, self._input_budget(request))
+                # Fit and enforce the budget with the same model-tuned counter.
+                request = await self.prepare_initial_request(
+                    request, self._input_budget(request), self._count_tokens
+                )
             return await super().awrap_model_call(request, handler)
 
         @property

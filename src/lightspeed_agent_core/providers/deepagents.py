@@ -12,7 +12,7 @@ import os
 import time
 import uuid
 from collections import defaultdict, deque
-from collections.abc import AsyncGenerator, Sequence
+from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import aclosing
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -402,6 +402,19 @@ class DeepAgentsProvider(AgentProvider):
                 "permissions": permissions,
             }
 
+            usage = (
+                options.usage
+                if options.usage is not None
+                else InvocationUsage(route_model=self._model_route.model)
+            )
+
+            generation_callback = _create_generation_callback(
+                self._model_route,
+                parent_context,
+                main_name=agent_kwargs.get("name"),
+                usage=usage,
+            )
+
             if options.tool_output_inspection_enabled:
                 try:
                     from lightspeed_agent_core.inspection.chunking import Utf8ByteCodec
@@ -420,6 +433,12 @@ class DeepAgentsProvider(AgentProvider):
                     )
                     # nostream hides graph events, not SDK transport streaming.
                     classifier_model.disable_streaming = True
+                    from langchain_core.callbacks import CallbackManager
+
+                    classifier_model.callbacks = CallbackManager.configure(
+                        inheritable_callbacks=getattr(classifier_model, "callbacks", None),
+                        local_callbacks=[generation_callback.auxiliary_counter],
+                    )
                     if self._model_route.create_classifier_client is not None:
                         classifier_client = self._model_route.create_classifier_client(
                             classifier_model
@@ -461,17 +480,6 @@ class DeepAgentsProvider(AgentProvider):
                 except Exception as exc:
                     raise ToolResultSafetyInspectionFailed() from exc
 
-            usage = (
-                options.usage
-                if options.usage is not None
-                else InvocationUsage(route_model=self._model_route.model)
-            )
-            generation_callback = _create_generation_callback(
-                self._model_route,
-                parent_context,
-                main_name=agent_kwargs.get("name"),
-                usage=usage,
-            )
             tool_results_by_signature: dict[tuple[str, str, str, str], deque[ToolResultEvent]] = (
                 defaultdict(deque)
             )
@@ -732,6 +740,7 @@ class DeepAgentsProvider(AgentProvider):
                 system_message: Any,
                 request_tools: list[Any],
                 budget: int | None,
+                count_assembled: Callable[[list[Any], Any, list[Any]], int] | None = None,
             ) -> AsyncGenerator[
                 str | HistoryCompressionStartEvent | HistoryCompressionEndEvent, None
             ]:
@@ -754,6 +763,10 @@ class DeepAgentsProvider(AgentProvider):
                     return f"Conversation history:\n{transcript}\n\nCurrent question:\n{text}"
 
                 def prompt_tokens(text: str) -> int:
+                    if count_assembled is not None:
+                        return count_assembled(
+                            [HumanMessage(content=text)], system_message, request_tools
+                        )
                     return count_tokens_approximately(
                         [system_message, HumanMessage(content=text)], tools=request_tools
                     )
@@ -810,7 +823,8 @@ class DeepAgentsProvider(AgentProvider):
                         started = time.perf_counter()
                         yield HistoryCompressionStartEvent()
                         summary_text = await summarization_middleware.summarize_prior_history(
-                            prior[: 2 * cutoff], config={"callbacks": [usage]}
+                            prior[: 2 * cutoff],
+                            config={"callbacks": [usage, generation_callback.auxiliary_counter]},
                         )
                         selected_history = selected_history[cutoff:]
                         if summary_text:
@@ -879,6 +893,7 @@ class DeepAgentsProvider(AgentProvider):
                 async def prepare_initial_request(
                     request: Any,
                     native_budget: int | None,
+                    count_assembled: Callable[[list[Any], Any, list[Any]], int],
                 ) -> Any:
                     nonlocal prepared_prompt
                     messages = request.messages
@@ -895,7 +910,7 @@ class DeepAgentsProvider(AgentProvider):
                                     "max_output_tokens",
                                 )
                             )
-                            budget -= max(
+                            output_cap = max(
                                 (
                                     value
                                     for value in output_caps
@@ -903,6 +918,13 @@ class DeepAgentsProvider(AgentProvider):
                                 ),
                                 default=self._model_route.model_parameters.max_output_tokens or 0,
                             )
+                            if output_cap >= budget:
+                                raise ValueError(
+                                    f"Effective output cap ({output_cap}) must be smaller than "
+                                    f"context_window ({budget}). Lower max_output_tokens or "
+                                    "increase context_window."
+                                )
+                            budget -= output_cap
                             if tools:
                                 # Reserve half the input allowance for later host-tool activity.
                                 budget -= budget // 2
@@ -918,7 +940,9 @@ class DeepAgentsProvider(AgentProvider):
                             else request
                         )
                         async with aclosing(
-                            prepare_prompt(preview.system_message, request.tools, budget)
+                            prepare_prompt(
+                                preview.system_message, request.tools, budget, count_assembled
+                            )
                         ) as preparation:
                             async for item in preparation:
                                 if isinstance(item, str):
@@ -1156,6 +1180,8 @@ class DeepAgentsProvider(AgentProvider):
             tool_tokens=summary.tool_tokens,
             peak_input_tokens=summary.peak_input_tokens,
             response_model=summary.model,
+            main_model_calls=generation_callback.main_model_calls,
+            auxiliary_model_calls=generation_callback.auxiliary_model_calls,
             compacted_history=compacted_history,
             truncated_history=truncated_history,
         )

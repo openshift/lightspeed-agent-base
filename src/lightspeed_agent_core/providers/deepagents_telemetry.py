@@ -6,6 +6,7 @@ import asyncio
 import logging
 import time
 from collections.abc import Mapping
+from contextlib import suppress
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
@@ -229,7 +230,14 @@ def _create_generation_callback(
     """Capture model generations and redacted tool executions."""
     from langchain_core.callbacks import AsyncCallbackHandler
 
+    class AuxiliaryCallCounter(AsyncCallbackHandler):
+        async def on_chat_model_start(self, serialized: Any, messages: Any, **kwargs: Any) -> None:
+            del serialized, messages
+            counter.record_model_start(kwargs["run_id"], main=False)
+
     class GenerationCallback(AsyncCallbackHandler):
+        auxiliary_counter: AuxiliaryCallCounter
+
         def __init__(self) -> None:
             super().__init__()
             self._spans: dict[UUID, Span] = {}
@@ -238,6 +246,13 @@ def _create_generation_callback(
             self._model = model_route.model
             self._provider = model_route.telemetry_provider
             self._main_name = main_name
+            self.main_model_calls = 0
+            self.auxiliary_model_calls = 0
+            self._counted_model_starts: set[UUID] = set()
+            self._owner_loop: asyncio.AbstractEventLoop | None = None
+            # Synchronous construction defers binding to the first model start.
+            with suppress(RuntimeError):
+                self._owner_loop = asyncio.get_running_loop()
             self._usage = usage or InvocationUsage(route_model=model_route.model)
             self._pending_main_messages: dict[UUID, tuple[Any, ...]] = {}
 
@@ -283,6 +298,23 @@ def _create_generation_callback(
             if isinstance(usage, Mapping):
                 self._usage.record_main_call(messages, response)
 
+        def record_model_start(self, run_id: UUID, *, main: bool) -> None:
+            current_loop = asyncio.get_running_loop()
+            if self._owner_loop is None:
+                self._owner_loop = current_loop
+            elif current_loop is not self._owner_loop:
+                self._owner_loop.call_soon_threadsafe(
+                    lambda: self.record_model_start(run_id, main=main)
+                )
+                return
+            if run_id in self._counted_model_starts:
+                return
+            self._counted_model_starts.add(run_id)
+            if main:
+                self.main_model_calls += 1
+            else:
+                self.auxiliary_model_calls += 1
+
         async def on_chat_model_start(
             self,
             serialized: dict[str, Any],
@@ -298,7 +330,9 @@ def _create_generation_callback(
             tags = tags or []
             metadata = metadata or {}
             is_main = self._is_main_call(tags, metadata)
-            if self._logs_turn(tags, metadata) and messages:
+            is_turn = self._logs_turn(tags, metadata)
+            self.record_model_start(run_id, main=is_turn)
+            if is_turn and messages:
                 self._pending_main_messages[run_id] = tuple(messages[0])
             span = start_generation_span(
                 "chat",
@@ -469,4 +503,6 @@ def _create_generation_callback(
                 span.set_status(StatusCode.ERROR)
                 span.end()
 
-    return GenerationCallback()
+    counter = GenerationCallback()
+    counter.auxiliary_counter = AuxiliaryCallCounter()
+    return counter
