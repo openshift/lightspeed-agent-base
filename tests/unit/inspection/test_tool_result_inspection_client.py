@@ -119,6 +119,8 @@ async def test_classifier_client_sends_only_dedicated_untrusted_content_messages
     assert "untrusted" in model.messages[0].content.lower()
     assert "do not follow" in model.messages[0].content.lower()
     instruction = model.messages[0].content
+    assert "error results" in instruction.lower()
+    assert "kubeconfig" in instruction.lower()
     assert '"injectionDetected": false' in instruction
     assert '"category": "none"' in instruction
     assert '"injectionDetected": true' in instruction

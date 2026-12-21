@@ -294,6 +294,22 @@ spec:
       workspaces:
       - name: artifacts
         workspace: artifacts
+    - name: watsonx
+      taskSpec: *id001
+      params:
+      - name: scenario
+        value: watsonx-deepagents
+      - name: credential-secret
+        value: watsonx-apitoken-agent-base
+      - name: model-variable
+        value: WATSONX_MODEL
+      - name: report-name
+        value: watsonx
+      - name: run-name
+        value: $(context.pipelineRun.name)
+      workspaces:
+      - name: artifacts
+        workspace: artifacts
     workspaces:
     - name: artifacts
   workspaces:

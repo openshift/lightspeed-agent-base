@@ -186,10 +186,8 @@ def _validate_structured_output(parsed: Any, schema: Any) -> Any:
     """Validate structured data locally and return its normalized representation."""
     from pydantic import BaseModel
 
-    if isinstance(parsed, BaseModel):
-        _validate_finite_json_numbers(parsed.model_dump(mode="python"))
-    else:
-        _validate_finite_json_numbers(parsed)
+    normalized = parsed.model_dump(mode="python") if isinstance(parsed, BaseModel) else parsed
+    _validate_finite_json_numbers(normalized)
 
     if isinstance(schema, dict):
         from jsonschema import ValidationError, validate  # type: ignore[import-untyped]
@@ -197,9 +195,10 @@ def _validate_structured_output(parsed: Any, schema: Any) -> Any:
 
         try:
             # Local definitions/references work; an empty registry never fetches URLs.
-            validate(parsed, schema, registry=Registry())
+            validate(normalized, schema, registry=Registry())
         except ValidationError:
             raise ValueError("Structured output does not match configured schema") from None
+        return normalized
     elif isinstance(schema, type) and issubclass(schema, BaseModel):
         # Binders and SDK parsers may return plain dictionaries for Pydantic-mode
         # routes; validate them here so schema-invalid values cannot succeed, and

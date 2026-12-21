@@ -80,6 +80,34 @@ configure_provider() {
         export ANTHROPIC_API_KEY
         ANTHROPIC_API_KEY="$(tr -d '[:space:]' < "${CRED_DIR}/apitoken")"
         ;;
+      watsonx-deepagents)
+        if [[ -s "${CRED_DIR}/token" ]]; then
+            WATSONX_PROVIDER_KEY_PATH="${CRED_DIR}/token"
+        elif [[ -s "${CRED_DIR}/apitoken" ]]; then
+            WATSONX_PROVIDER_KEY_PATH="${CRED_DIR}/apitoken"
+        else
+            echo "error: missing Watsonx credential setting: token or apitoken" >&2
+            return 1
+        fi
+        if [[ ! -s "${CRED_DIR}/project_id" ]]; then
+            echo "error: missing Watsonx credential setting: project_id" >&2
+            return 1
+        fi
+        if [[ -s "${CRED_DIR}/endpoint" ]]; then
+            WATSONX_URL="$(tr -d '[:space:]' < "${CRED_DIR}/endpoint")"
+        elif [[ -s "${CRED_DIR}/url" ]]; then
+            WATSONX_URL="$(tr -d '[:space:]' < "${CRED_DIR}/url")"
+        fi
+        if [[ -s "${CRED_DIR}/model" ]]; then
+            WATSONX_MODEL="$(tr -d '[:space:]' < "${CRED_DIR}/model")"
+        fi
+        export WATSONX_PROVIDER_KEY_PATH
+        WATSONX_URL="${WATSONX_URL:-https://us-south.ml.cloud.ibm.com}"
+        WATSONX_PROJECT_ID="$(tr -d '[:space:]' < "${CRED_DIR}/project_id")"
+        WATSONX_MODEL="${WATSONX_MODEL:-ibm/granite-4-h-small}"
+        : "${WATSONX_URL:?Missing Watsonx endpoint}" "${WATSONX_PROJECT_ID:?Missing Watsonx project ID}" "${WATSONX_MODEL:?Missing Watsonx model}"
+        export WATSONX_URL WATSONX_PROJECT_ID WATSONX_MODEL
+        ;;
       azure-openai-agents)
         if [ -f "${CRED_PATH}" ]; then
             # azure-openai secret (key: token) — API key mode

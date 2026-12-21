@@ -35,6 +35,38 @@ from tests.helpers import TEST_FILESYSTEM, TEST_WORKFLOW_MAX_TURNS, make_model_r
 _TEST_WORKSPACE = "/workspace"
 
 
+def test_default_classifier_client_preserves_native_openai_function_calling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from lightspeed_agent_core.providers import deepagents
+
+    constructed: dict[str, Any] = {}
+
+    class CapturingClassifierClient:
+        def __init__(self, model: Any, **kwargs: Any) -> None:
+            constructed["model"] = model
+            constructed.update(kwargs)
+
+    monkeypatch.setattr(
+        deepagents, "LangChainClassifierClient", CapturingClassifierClient, raising=False
+    )
+    route = replace(
+        make_model_route(Mock()),
+        route="openai",
+        structured_output_method="json_schema",
+    )
+    model = object()
+
+    client = deepagents._create_default_classifier_client(route, model)
+
+    assert isinstance(client, CapturingClassifierClient)
+    assert constructed == {
+        "model": model,
+        "method": "function_calling",
+        "native_json_schema": False,
+    }
+
+
 def _base_options(**overrides: Any) -> ProviderQueryOptions:
     defaults = {
         "prompt": "hello",
@@ -1263,6 +1295,27 @@ class TestJsonSchemaToPydantic:
 
         with pytest.raises(ValueError, match="missing 'properties'"):
             _json_schema_to_pydantic({"type": "object"})
+
+
+def test_dict_schema_validation_normalizes_pydantic_parsed_result() -> None:
+    from pydantic import BaseModel
+
+    from lightspeed_agent_core.providers.deepagents import _validate_structured_output
+
+    class Output(BaseModel):
+        ok: bool
+
+    result = _validate_structured_output(
+        Output(ok=True),
+        {
+            "type": "object",
+            "properties": {"ok": {"type": "boolean"}},
+            "required": ["ok"],
+            "additionalProperties": False,
+        },
+    )
+
+    assert result == {"ok": True}
 
 
 @pytest.mark.asyncio

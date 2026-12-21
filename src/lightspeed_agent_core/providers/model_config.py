@@ -40,6 +40,13 @@ class AzureEntraCredentialSource:
     client_secret: str = dataclasses.field(repr=False)
 
 
+@dataclasses.dataclass(frozen=True)
+class WatsonxCredentialSource:
+    """Resolved Watsonx API key, hidden from configuration reprs."""
+
+    api_key: str = dataclasses.field(repr=False)
+
+
 type AzureCredentialSource = AzureApiKeyCredentialSource | AzureEntraCredentialSource
 
 
@@ -65,6 +72,7 @@ type CredentialSource = (
     | AzureCredentialSource
     | VertexCredentialSource
     | BedrockCredentialSource
+    | WatsonxCredentialSource
 )
 
 
@@ -90,8 +98,18 @@ class AzureProviderParameters:
     api_version: str
 
 
+@dataclasses.dataclass(frozen=True)
+class WatsonxProviderParameters:
+    """Resolved Watsonx project settings."""
+
+    project_id: str
+
+
 type ProviderParameters = (
-    VertexProviderParameters | BedrockProviderParameters | AzureProviderParameters
+    VertexProviderParameters
+    | BedrockProviderParameters
+    | AzureProviderParameters
+    | WatsonxProviderParameters
 )
 
 
@@ -113,11 +131,11 @@ class ModelParameters:
 class ResolvedModelFamily:
     """Resolved model family with hosting, connection, and readiness configuration."""
 
-    name: Literal["anthropic", "google", "openai"]
+    name: Literal["anthropic", "google", "openai", "watsonx"]
     expected_envs: tuple[str, ...]
     credential_file_envs: tuple[str, ...] = ()
-    hosting: Literal["anthropic", "vertex", "bedrock", "openai", "azure"] = dataclasses.field(
-        kw_only=True
+    hosting: Literal["anthropic", "vertex", "bedrock", "openai", "azure", "watsonx"] = (
+        dataclasses.field(kw_only=True)
     )
     model: str | None = dataclasses.field(kw_only=True, default=None)
     base_url: str | None = None

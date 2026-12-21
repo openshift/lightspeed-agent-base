@@ -33,6 +33,8 @@ dependencies = [
     "azure-identity>=1.26.0",
     "aiohttp>=3.14.4,<4",
     "langchain-openai>=1.7.2",
+    "langchain-ibm>=0.3.2",
+    "ibm-watsonx-ai>=1.3.6",
 ]
 
 [project.optional-dependencies]

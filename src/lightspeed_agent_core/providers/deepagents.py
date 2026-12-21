@@ -45,6 +45,7 @@ from lightspeed_agent_core.execution_types import (
 from lightspeed_agent_core.execution_types import (
     DeepAgentsFilesystemPolicy as DeepAgentsFilesystemPolicy,
 )
+from lightspeed_agent_core.inspection.client import LangChainClassifierClient
 from lightspeed_agent_core.interaction.tool_approval import (
     ApprovalType,
     ToolApprovalDecision,
@@ -71,6 +72,9 @@ from lightspeed_agent_core.providers.token_usage import (
 from lightspeed_agent_core.redaction.engine import CompiledRuleSet
 
 if TYPE_CHECKING:
+    from langchain_core.language_models import BaseChatModel
+
+    from lightspeed_agent_core.inspection.inspector import ClassifierClient
     from lightspeed_agent_core.interaction.pending_response import PendingResponseStore
     from lightspeed_agent_core.providers.model_router import ResolvedModelRoute
 
@@ -78,6 +82,23 @@ if TYPE_CHECKING:
 # Model construction and hosting configuration belong to the supplied model route.
 
 logger = logging.getLogger("lightspeed_agentic.providers.deepagents")
+
+
+def _create_default_classifier_client(
+    route: ResolvedModelRoute,
+    model: BaseChatModel,
+) -> ClassifierClient:
+    """Create the standard inspection classifier using the route's output policy."""
+    anthropic_route = route.route in {
+        "anthropic",
+        "vertex/anthropic",
+        "bedrock/anthropic",
+    }
+    return LangChainClassifierClient(
+        model,
+        method="json_schema" if anthropic_route else "function_calling",
+        native_json_schema=route.route == "vertex/anthropic",
+    )
 
 
 def _skill_instruction_paths(root: str) -> dict[str, str]:
@@ -405,16 +426,10 @@ class DeepAgentsProvider(AgentProvider):
             if options.tool_output_inspection_enabled:
                 try:
                     from lightspeed_agent_core.inspection.chunking import Utf8ByteCodec
-                    from lightspeed_agent_core.inspection.client import LangChainClassifierClient
                     from lightspeed_agent_core.inspection.inspector import (
                         inspect_tool_result as run_inspection,
                     )
 
-                    anthropic_route = self._model_route.route in {
-                        "anthropic",
-                        "vertex/anthropic",
-                        "bedrock/anthropic",
-                    }
                     classifier_model = self._model_route.create_model(
                         replace(self._model_route.model_parameters, temperature=None), None
                     )
@@ -425,10 +440,8 @@ class DeepAgentsProvider(AgentProvider):
                             classifier_model
                         )
                     else:
-                        classifier_client = LangChainClassifierClient(
-                            classifier_model,
-                            method="json_schema" if anthropic_route else "function_calling",
-                            native_json_schema=self._model_route.route == "vertex/anthropic",
+                        classifier_client = _create_default_classifier_client(
+                            self._model_route, classifier_model
                         )
                     model_profile = getattr(classifier_model, "profile", None) or {}
                     context_window_tokens = (

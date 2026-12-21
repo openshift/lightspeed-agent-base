@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[3]
         ("azure-openai-agents", "azure"),
         ("vllm-openai-compatible", "openai-compatible"),
         ("openai-bedrock-mantle", "bedrock/mantle"),
+        ("watsonx-deepagents", "watsonx"),
     ],
 )
 def test_scenario_resolves_core_route(scenario: str, expected: str, tmp_path: Path) -> None:
@@ -47,6 +48,9 @@ def test_scenario_resolves_core_route(scenario: str, expected: str, tmp_path: Pa
         "AZURE_TENANT_ID": "synthetic",
         "AZURE_OPENAI_ENDPOINT": "https://example.test/",
         "LIGHTSPEED_PROVIDER_API_VERSION": "2025-04-01-preview",
+        "WATSONX_PROVIDER_KEY_PATH": str(token),
+        "WATSONX_URL": "https://us-south.ml.cloud.ibm.com",
+        "WATSONX_PROJECT_ID": "synthetic-project",
     }
     route = resolve_model_route(model_family=scenario_family(scenario, env))
     assert route.route == expected
@@ -98,6 +102,40 @@ def test_live_lane_requires_an_executed_test(
     assert (result.returncode == 0) is passes
 
 
+@pytest.mark.parametrize("token_file", ["token", "apitoken"])
+def test_watsonx_credential_helper_exports_native_route_settings(
+    tmp_path: Path, token_file: str
+) -> None:
+    credentials = tmp_path / "credentials"
+    credentials.mkdir()
+    (credentials / token_file).write_text("synthetic-token\n", encoding="utf-8")
+    (credentials / "project_id").write_text("synthetic-project\n", encoding="utf-8")
+    script = ROOT / ".tekton/integration-tests/scripts/configure-provider.sh"
+
+    result = subprocess.run(  # noqa: S603
+        [
+            "/bin/bash",
+            "-c",
+            (
+                f"set -e; source {script}; configure_provider watsonx-deepagents {credentials}; "
+                'printf \'%s\\n\' "$WATSONX_PROVIDER_KEY_PATH" "$WATSONX_URL" '
+                '"$WATSONX_PROJECT_ID" "$WATSONX_MODEL"'
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        str(credentials / token_file),
+        "https://us-south.ml.cloud.ibm.com",
+        "synthetic-project",
+        "ibm/granite-4-h-small",
+    ]
+
+
 def test_source_pr_matrix_matches_sandbox_lanes() -> None:
     run = yaml.safe_load((ROOT / ".tekton/live-provider-tests.yaml").read_text())
     annotations = run["metadata"]["annotations"]
@@ -105,7 +143,7 @@ def test_source_pr_matrix_matches_sandbox_lanes() -> None:
         'event == "pull_request" && target_branch == "main"'
     )
     tasks = run["spec"]["pipelineSpec"]["tasks"]
-    assert len(tasks) == 10
+    assert len(tasks) == 11
     assert {task["name"] for task in tasks} == {
         "vertex-claude",
         "bedrock",
@@ -117,6 +155,7 @@ def test_source_pr_matrix_matches_sandbox_lanes() -> None:
         "azure-entra",
         "vllm",
         "mantle",
+        "watsonx",
     }
     for task in tasks:
         assert "runAfter" not in task
@@ -131,6 +170,8 @@ def test_source_pr_matrix_matches_sandbox_lanes() -> None:
         assert env["CORE_URL"] == "{{ source_url }}"
         assert env["CORE_REVISION"] == "{{ revision }}"
         assert spec["volumes"][0]["secret"]["secretName"] == "$(params.credential-secret)"
+        if task["name"] == "watsonx":
+            assert params["credential-secret"] == "watsonx-apitoken-agent-base"
         assert "run-live-lane.sh" in step["script"]
         assert "SNAPSHOT" not in step["script"]
         assert "openshift/lightspeed-agentic-sandbox" not in step["script"]
