@@ -19,6 +19,7 @@ from lightspeed_agent_core.inspection.errors import (
     provider_error_metadata,
 )
 from lightspeed_agent_core.inspection.models import ClassifierDecision, ClassifierRequest
+from lightspeed_agent_core.telemetry.tracing import get_tracer, span_correlation
 
 logger = logging.getLogger(__name__)
 
@@ -152,12 +153,12 @@ async def inspect_tool_result(
         instruction_tokens=instruction_tokens,
     )
     if tracer is None:
-        from lightspeed_agent_core.telemetry.tracing import get_tracer
-
         tracer = get_tracer()
 
+    correlation = span_correlation(None)
     for chunk in chunks:
         attributes: dict[str, Any] = {
+            **correlation,
             "inspection.runtime": runtime,
             "inspection.result_type": result_type,
             "inspection.chunk_count": chunk.chunk_count,

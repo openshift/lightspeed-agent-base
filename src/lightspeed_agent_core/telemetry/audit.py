@@ -23,6 +23,7 @@ from lightspeed_agent_core.execution_types import (
 from lightspeed_agent_core.telemetry.metrics import tool_duration
 from lightspeed_agent_core.telemetry.tracing import (
     get_tracer,
+    record_invocation_usage,
     set_json_span_attribute,
     span_correlation,
 )
@@ -165,14 +166,13 @@ class AuditLogger:
             )
             tool_duration.labels(gen_ai_tool_name=tool_name).observe(time.monotonic() - start)
         self.close_pending_tools()
-        if span is not None and span.is_recording():
-            # Unreported counters are omitted rather than stamped as zero.
-            if input_tokens is not None:
-                span.set_attribute("gen_ai.usage.input_tokens", input_tokens)
-            if output_tokens is not None:
-                span.set_attribute("gen_ai.usage.output_tokens", output_tokens)
-            if reasoning_tokens is not None:
-                span.set_attribute("gen_ai.usage.reasoning.output_tokens", reasoning_tokens)
+        if span is not None:
+            record_invocation_usage(
+                span,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                reasoning_tokens=reasoning_tokens,
+            )
 
     def close_pending_tools(self) -> None:
         """Close unresolved tool spans without flushing buffered choice events."""

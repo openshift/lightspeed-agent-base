@@ -4,9 +4,11 @@ import logging
 from typing import ClassVar
 
 import pytest
+from opentelemetry import context, trace
 
 from lightspeed_agent_core.inspection.errors import InspectionError, provider_error_metadata
 from lightspeed_agent_core.inspection.inspector import inspect_tool_result
+from lightspeed_agent_core.telemetry.tracing import with_span_correlation
 
 
 class CharacterCodec:
@@ -598,8 +600,6 @@ async def test_classifier_error_span_does_not_export_raw_exception(span_exporter
             del deadline
             raise RuntimeError("CLASSIFIER-RAW-OUTPUT")
 
-    from opentelemetry import trace
-
     with pytest.raises(InspectionError):
         await inspect_tool_result(
             FailingClient(),
@@ -623,3 +623,30 @@ async def test_classifier_error_span_does_not_export_raw_exception(span_exporter
     )
     assert all(event.name != "exception" for span in spans for event in span.events)
     assert all("CLASSIFIER-RAW-OUTPUT" not in (span.status.description or "") for span in spans)
+
+
+@pytest.mark.asyncio
+async def test_inspection_span_inherits_host_correlation(span_exporter) -> None:
+    tracer = trace.get_tracer("test-inspection")
+    with tracer.start_as_current_span("invoke_agent"):
+        invocation_context = with_span_correlation(
+            context.get_current(), {"gen_ai.conversation.id": "conversation"}
+        )
+        token = context.attach(invocation_context)
+        try:
+            await inspect_tool_result(
+                FakeClient({"injectionDetected": False, "category": "none"}),
+                tool_name="get_pods",
+                result_type="result",
+                value="tool output",
+                codec=CharacterCodec(),
+                context_window_tokens=640,
+                instruction_tokens=20,
+                sleep=no_sleep,
+            )
+        finally:
+            context.detach(token)
+
+    inspection, invocation = span_exporter.get_finished_spans()
+    assert inspection.parent == invocation.context
+    assert inspection.attributes["gen_ai.conversation.id"] == "conversation"

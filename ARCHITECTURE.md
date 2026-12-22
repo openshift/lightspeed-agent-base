@@ -48,6 +48,14 @@ it does not decide which connections or privileges to grant.
 Execution mode and consumption style are independent: mode governs schema
 behavior, while the executor method controls how the caller receives events.
 
+## Invocation tracing
+
+Service and Sandbox use `telemetry.tracing.observe_invocation` to create and
+close the GenAI `invoke_agent` span. The helper returns a context that each host
+activates while running the agent. Base generation, tool, and inspection spans
+use the active invocation and its explicit correlation attributes. Both hosts
+use Base to record aggregate usage. Hosts own the parent context, exporter
+setup, and whether to pass prompt, instructions, or terminal output to Base.
 
 ## RHOKP documentation search
 
