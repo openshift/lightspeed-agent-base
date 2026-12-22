@@ -3321,6 +3321,59 @@ async def test_parent_inspects_task_command_report_before_its_next_model_call() 
 
 
 @pytest.mark.asyncio
+async def test_classifier_call_count_preserves_token_accounting(tmp_path: Path) -> None:
+    from langchain_core.messages import AIMessage
+    from langchain_core.tools import tool
+
+    from lightspeed_agent_core.executor import AgentExecutor
+
+    @tool
+    def lookup() -> str:
+        """Return evidence to inspect."""
+        return "Found evidence."
+
+    main, main_inputs = _capturing_fake_chat_model(
+        [
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "lookup", "args": {}, "id": "call-1"}],
+                usage_metadata={"input_tokens": 10, "output_tokens": 2, "total_tokens": 12},
+            ),
+            AIMessage(
+                content="answer",
+                usage_metadata={"input_tokens": 20, "output_tokens": 3, "total_tokens": 23},
+            ),
+        ]
+    )
+    classifier, classifier_inputs = _capturing_fake_chat_model(
+        [
+            AIMessage(
+                content='{"injectionDetected":false,"category":"none"}',
+                usage_metadata={"input_tokens": 100, "output_tokens": 20, "total_tokens": 120},
+            ),
+        ]
+    )
+    models = iter((main, classifier))
+    executor = AgentExecutor(
+        mode="chat",
+        model_route=make_model_route(lambda _parameters, _reasoning: next(models)),
+        filesystem=TEST_FILESYSTEM,
+    )
+    result = await executor.batch_query(
+        request=_base_options(
+            cwd=str(tmp_path),
+            tools=[lookup],
+            tool_output_inspection_enabled=True,
+        )
+    )
+    assert result.text == "answer"
+    assert result.main_model_calls == len(main_inputs) == 2
+    assert result.auxiliary_model_calls == len(classifier_inputs) == 1
+    # Graph callbacks already include classifier usage; counting must not change it.
+    assert (result.input_tokens, result.output_tokens) == (130, 25)
+
+
+@pytest.mark.asyncio
 async def test_real_subagent_and_parent_acceptance_notifications_do_not_interfere(
     tmp_path: Path,
 ) -> None:
@@ -3960,6 +4013,8 @@ async def test_initial_ceiling_triggers_history_compaction(tmp_path, streaming, 
     else:
         result = await executor.batch_query(request=request, on_event=events.append)
     assert result.text == "answer"
+    assert result.main_model_calls == 1
+    assert result.auxiliary_model_calls == 1
     assert (result.compacted_history is None) == oversized_summary
     assert result.truncated_history == (
         [("Recent question.", "Recent answer.")] if oversized_summary else None
@@ -4014,6 +4069,59 @@ async def test_initial_fit_uses_native_limits_and_reserves_output_once(
     assert result.used_rag[0] == fits
     assert 0 < len(result.used_rag[1].text) < len(remainder.text)
     assert fits.text in inputs[0][-1].text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("output_cap", [32768, 64000])
+async def test_inherited_output_cap_must_fit_configured_window(tmp_path, output_cap):
+    from langchain_core.messages import AIMessage
+
+    from lightspeed_agent_core.executor import AgentExecutor
+
+    model, inputs = _capturing_fake_chat_model([AIMessage(content="unexpected call")])
+    model.__dict__["max_tokens"] = output_cap
+    executor = AgentExecutor(
+        mode="chat",
+        model_route=make_model_route(Mock(return_value=model)),
+        filesystem=TEST_FILESYSTEM,
+        context_window=32768,
+    )
+    with pytest.raises(ValueError, match=rf"Effective output cap \({output_cap}\).+context_window"):
+        await executor.batch_query(request=_base_options(cwd=str(tmp_path), prompt="hi"))
+    assert not inputs
+
+
+@pytest.mark.asyncio
+async def test_initial_rag_fitting_uses_anthropic_counter(tmp_path):
+    from langchain_core.messages import AIMessage
+
+    from lightspeed_agent_core.execution_types import RagChunk
+    from lightspeed_agent_core.executor import AgentExecutor
+
+    model, inputs = _capturing_fake_chat_model([AIMessage(content="answer")])
+    model.__class__ = type(
+        "AnthropicFake", (model.__class__,), {"_llm_type": property(lambda _: "anthropic-chat")}
+    )
+    model.profile = {"max_input_tokens": 16384}
+    model.__dict__["max_tokens"] = 1024
+    executor = AgentExecutor(
+        mode="chat",
+        model_route=make_model_route(Mock(return_value=model)),
+        filesystem=TEST_FILESYSTEM,
+    )
+    rag = RagChunk("Some context words. " * 8000)
+    result = await executor.batch_query(
+        request=_base_options(
+            cwd=str(tmp_path),
+            prompt="q",
+            rag=[rag],
+            tool_output_inspection_enabled=False,
+        )
+    )
+    assert result.text == "answer"
+    assert result.main_model_calls == len(inputs) == 1
+    assert result.auxiliary_model_calls == 0
+    assert 0 < len(result.used_rag[0].text) < len(rag.text)
 
 
 @pytest.mark.asyncio
@@ -4113,7 +4221,7 @@ async def test_fitted_rag_and_tool_reserve_survive_next_model_call(
             )
         )
     assert result.text == "answer"
-    assert len(inputs) == 2
+    assert result.main_model_calls == len(inputs) == 2
     budget = (window - (output_override or 2048) + 1) // 2
     assert count_tokens_approximately(inputs[0], tools=observed_tools[0]) <= budget
     fitted = result.used_rag[0].text

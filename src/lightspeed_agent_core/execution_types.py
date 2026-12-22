@@ -152,6 +152,9 @@ class ResultEvent:
     tool_tokens: int | None = None
     peak_input_tokens: int | None = None
     response_model: str = ""
+    # Main-agent model calls; excludes auxiliary calls and transport retry attempts.
+    main_model_calls: int = field(default=0, kw_only=True)
+    auxiliary_model_calls: int = field(default=0, kw_only=True)
     step_limit_recovered: bool = False
     referenced_documents: tuple[RHOKPCitation, ...] = field(default=(), kw_only=True)
     # Retrieved chunks included in the initial prompt, with any shortening applied.

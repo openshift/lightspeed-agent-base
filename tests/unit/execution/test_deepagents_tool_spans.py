@@ -19,6 +19,25 @@ from tests.helpers import make_model_route
 
 
 @pytest.mark.asyncio
+async def test_auxiliary_model_start_deduplicates_across_event_loops() -> None:
+    callback = _create_generation_callback(
+        make_model_route(Mock()), trace.set_span_in_context(trace.INVALID_SPAN), main_name=None
+    )
+    run_id = uuid4()
+
+    async def notify() -> None:
+        await callback.auxiliary_counter.on_chat_model_start({}, [], run_id=run_id)
+
+    await asyncio.to_thread(lambda: asyncio.run(notify()))
+    assert callback.auxiliary_model_calls == 1
+
+    await callback.on_chat_model_start({}, [], run_id=run_id, tags=["nostream"])
+    assert callback.auxiliary_model_calls == 1
+    assert callback.main_model_calls == 0
+    callback.close_open("test_complete")
+
+
+@pytest.mark.asyncio
 async def test_native_tool_span_waits_for_sanitized_result_handoff(span_exporter: Any) -> None:
     parent = trace.get_tracer("test").start_span("invoke_agent")
     callback = _create_generation_callback(
