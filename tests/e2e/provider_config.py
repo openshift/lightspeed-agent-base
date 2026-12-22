@@ -36,6 +36,22 @@ def scenario_family(scenario: str, env: Mapping[str, str]) -> config.ResolvedMod
                 model=model,
                 credentials=config.AnthropicCredentialSource(api_key=required("ANTHROPIC_API_KEY")),
             )
+        case "watsonx-deepagents":
+            path = Path(required("WATSONX_PROVIDER_KEY_PATH"))
+            key = path.read_text(encoding="utf-8").strip()
+            if not key:
+                raise ValueError("Watsonx credential file is empty")
+            return config.ResolvedModelFamily(
+                "watsonx",
+                (),
+                hosting="watsonx",
+                model=model,
+                base_url=required("WATSONX_URL"),
+                provider=config.WatsonxProviderParameters(
+                    project_id=required("WATSONX_PROJECT_ID")
+                ),
+                credentials=config.WatsonxCredentialSource(api_key=key),
+            )
         case "anthropic-bedrock-deepagents" | "openai-bedrock-mantle":
             return config.ResolvedModelFamily(
                 "anthropic",  # The Bedrock router dispatches openai.* model IDs to Mantle.

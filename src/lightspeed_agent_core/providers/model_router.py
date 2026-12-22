@@ -70,6 +70,28 @@ def resolve_model_route(
     if not effective_model:
         raise ValueError(f"No model configured for {model_family.name}")
     match model_family.name:
+        case "watsonx":
+            from lightspeed_agent_core.providers.models.watsonx import (
+                create_watsonx_classifier_client,
+                create_watsonx_model,
+            )
+
+            return ResolvedModelRoute(
+                route="watsonx",
+                model=effective_model,
+                create_model=create_watsonx_model,
+                model_parameters=ModelParameters(
+                    temperature=model_family.temperature,
+                    proxy_routing=model_family.proxy_routing,
+                    model=effective_model,
+                    base_url=model_family.base_url,
+                    provider=model_family.provider,
+                    credentials=model_family.credentials,
+                ),
+                telemetry_provider="ibm.watsonx.ai",
+                structured_output_method="json_schema",
+                create_classifier_client=create_watsonx_classifier_client,
+            )
         case "openai":
             match model_family.hosting:
                 case "bedrock":
